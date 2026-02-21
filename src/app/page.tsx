@@ -1,15 +1,35 @@
 'use client'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { Suspense } from 'react'
 
-export default function Home() {
+function Migrator() {
+  const searchParams = useSearchParams()
   const [input, setInput] = useState('')
   const [output, setOutput] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [usageCount, setUsageCount] = useState(0)
+  const [unlocked, setUnlocked] = useState(false)
+
+  useEffect(() => {
+    const count = parseInt(localStorage.getItem('migration_count') || '0')
+    const paid = localStorage.getItem('migration_paid') === 'true'
+    setUsageCount(count)
+    setUnlocked(paid)
+
+    // Handle return from Stripe
+    if (searchParams.get('paid') === 'true') {
+      localStorage.setItem('migration_paid', 'true')
+      setUnlocked(true)
+    }
+  }, [searchParams])
+
+  const canMigrate = unlocked || usageCount < 1
 
   const migrate = async () => {
-    if (!input.trim()) return
+    if (!input.trim() || !canMigrate) return
     setLoading(true)
     setError('')
     setOutput('')
@@ -22,11 +42,24 @@ export default function Home() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Migration failed')
       setOutput(data.migrated)
+      const newCount = usageCount + 1
+      localStorage.setItem('migration_count', String(newCount))
+      setUsageCount(newCount)
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
     } finally {
       setLoading(false)
     }
+  }
+
+  const checkout = async () => {
+    const res = await fetch('/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ origin: window.location.origin }),
+    })
+    const data = await res.json()
+    if (data.url) window.location.href = data.url
   }
 
   const copy = () => {
@@ -47,19 +80,43 @@ export default function Home() {
           <span className="text-zinc-500"> in seconds</span>
         </h1>
         <p className="text-zinc-400 text-xl max-w-2xl mx-auto">
-          Paste your Assistants API code below. Get production-ready Responses API code back instantly — with explanations for every change.
+          Paste your Assistants API code. Get production-ready Responses API code back instantly — with explanations for every change.
         </p>
+        {!unlocked && (
+          <p className="text-zinc-500 text-sm mt-3">
+            ✓ First migration free · $9 one-time for unlimited
+          </p>
+        )}
+        {unlocked && (
+          <p className="text-green-500 text-sm mt-3">✓ Unlimited migrations unlocked</p>
+        )}
       </div>
 
+      {/* Paywall */}
+      {!canMigrate && (
+        <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-8 text-center mb-8">
+          <div className="text-4xl mb-4">🔒</div>
+          <h2 className="text-2xl font-bold mb-2">You&apos;ve used your free migration</h2>
+          <p className="text-zinc-400 mb-6">Unlock unlimited migrations for a one-time $9 payment.</p>
+          <button
+            onClick={checkout}
+            className="bg-white text-black font-semibold py-3 px-8 rounded-xl hover:bg-zinc-100 transition-colors"
+          >
+            Unlock unlimited — $9
+          </button>
+          <p className="text-zinc-600 text-xs mt-4">One-time payment. No subscription. No BS.</p>
+        </div>
+      )}
+
       {/* Editor */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+      <div className={`grid grid-cols-1 md:grid-cols-2 gap-4 mb-4 ${!canMigrate ? 'opacity-40 pointer-events-none' : ''}`}>
         <div>
           <label className="block text-sm text-zinc-500 mb-2 font-medium">
             Your Assistants API code
           </label>
           <textarea
             className="w-full h-96 bg-zinc-900 border border-zinc-700 rounded-xl p-4 font-mono text-sm text-zinc-200 resize-none focus:outline-none focus:border-zinc-500 placeholder-zinc-600"
-            placeholder={`// Paste your code here, e.g.\nconst assistant = await openai.beta.assistants.create({\n  name: "My Assistant",\n  instructions: "You are a helpful assistant.",\n  model: "gpt-4o",\n});\n\nconst thread = await openai.beta.threads.create();\nawait openai.beta.threads.messages.create(thread.id, {\n  role: "user",\n  content: "Hello!",\n});\n\nconst run = await openai.beta.threads.runs.createAndPoll(\n  thread.id,\n  { assistant_id: assistant.id }\n);`}
+            placeholder={`// Paste your Assistants API code here\nconst assistant = await openai.beta.assistants.create({...});\nconst thread = await openai.beta.threads.create();\nconst run = await openai.beta.threads.runs.createAndPoll(...);`}
             value={input}
             onChange={(e) => setInput(e.target.value)}
           />
@@ -101,18 +158,20 @@ export default function Home() {
         </div>
       )}
 
-      <button
-        onClick={migrate}
-        disabled={loading || !input.trim()}
-        className="w-full bg-white text-black font-semibold py-4 rounded-xl text-lg hover:bg-zinc-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        {loading ? 'Migrating...' : '→ Migrate to Responses API'}
-      </button>
+      {canMigrate && (
+        <button
+          onClick={migrate}
+          disabled={loading || !input.trim()}
+          className="w-full bg-white text-black font-semibold py-4 rounded-xl text-lg hover:bg-zinc-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          {loading ? 'Migrating...' : usageCount === 0 ? '→ Migrate free' : '→ Migrate to Responses API'}
+        </button>
+      )}
 
       {/* How it works */}
       <div className="mt-20 grid grid-cols-1 md:grid-cols-3 gap-6">
         {[
-          { step: '1', title: 'Paste your code', desc: 'Any Assistants API code — threads, runs, messages, tool calls.' },
+          { step: '1', title: 'Paste your code', desc: 'Any Assistants API code — threads, runs, messages, tool calls, file search.' },
           { step: '2', title: 'We analyze it', desc: 'Claude maps every API call to its Responses API equivalent and explains each change.' },
           { step: '3', title: 'Ship it', desc: 'Copy the output, drop it in your codebase. Done before lunch.' },
         ].map(({ step, title, desc }) => (
@@ -124,10 +183,17 @@ export default function Home() {
         ))}
       </div>
 
-      {/* Footer */}
       <div className="mt-16 text-center text-zinc-600 text-sm">
-        Built for the ~600,000 projects on the Assistants API. August 26, 2026 is closer than you think.
+        Built for the ~600,000 projects on the Assistants API. The deadline is closer than you think.
       </div>
     </main>
+  )
+}
+
+export default function Home() {
+  return (
+    <Suspense>
+      <Migrator />
+    </Suspense>
   )
 }
